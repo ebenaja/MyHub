@@ -29,7 +29,7 @@ export async function signInWithGoogle(): Promise<void> {
     throw new Error("Google authentication URL tidak tersedia.");
   }
 
-  // Buka halaman autentikasi menggunakan browser eksternal.
+  // Open the provider flow in the system browser, outside the WebView.
   await openUrl(data.url);
 }
 
@@ -39,7 +39,7 @@ async function processAuthCallback(rawUrl: string): Promise<void> {
   try {
     callback = new URL(rawUrl);
   } catch {
-    console.warn("Deep link bukan URL yang valid:", rawUrl);
+    console.warn("Deep link callback is not a valid URL.");
     return;
   }
 
@@ -57,7 +57,7 @@ async function processAuthCallback(rawUrl: string): Promise<void> {
     callback.searchParams.get("error");
 
   if (returnedError) {
-    throw new Error(returnedError);
+    throw new Error(callback.searchParams.get("error") || returnedError);
   }
 
   const code = callback.searchParams.get("code");
@@ -80,7 +80,6 @@ async function processAuthCallback(rawUrl: string): Promise<void> {
     throw error;
   }
 
-  console.log("MyHub Google authentication successful.");
 }
 
 export async function listenForAuthCallback(

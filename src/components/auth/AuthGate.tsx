@@ -1,10 +1,13 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 import { isTauri } from "@tauri-apps/api/core";
 
 import { supabase } from "../../services/supabaseClient";
-import { listenForAuthCallback } from "../../services/authService";
+import {
+  listenForAuthCallback,
+  signInWithGoogle,
+} from "../../services/authService";
 import LoginPage from "./LoginPage";
 
 const DESKTOP_AUTH_CALLBACK_URL = "myhub://auth/callback";
@@ -13,7 +16,7 @@ function getAuthCallbackUrl(): string {
   return isTauri() ? DESKTOP_AUTH_CALLBACK_URL : window.location.origin;
 }
 
-type AuthAction = "signin" | "signup" | null;
+type AuthAction = "signin" | "signup" | "google" | "reset" | "update-password" | null;
 
 interface AuthContextValue {
   user: User;
@@ -25,16 +28,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 function getErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   const normalized = message.toLowerCase();
+  const code =
+    error && typeof error === "object" && "code" in error
+      ? String(error.code).toLowerCase()
+      : "";
 
-  if (normalized.includes("invalid login credentials")) {
-    return "Email atau password tidak benar.";
+  if (code === "invalid_credentials" || normalized.includes("invalid login credentials")) {
+    return "Email atau password salah. Pastikan akun terdaftar di project Supabase MyHub yang benar.";
   }
 
-  if (normalized.includes("email not confirmed")) {
+  if (code === "email_not_confirmed" || normalized.includes("email not confirmed")) {
     return "Email belum dikonfirmasi. Periksa inbox email kamu dan klik tautan konfirmasi.";
   }
 
-  if (normalized.includes("password should be at least")) {
+  if (code === "weak_password" || normalized.includes("password should be at least")) {
     return "Password belum memenuhi panjang minimum yang ditetapkan.";
   }
 
@@ -42,8 +49,16 @@ function getErrorMessage(error: unknown): string {
     return "Password terlalu pendek. Gunakan minimal 8 karakter.";
   }
 
-  if (normalized.includes("user already registered")) {
+  if (code === "user_already_exists" || normalized.includes("user already registered")) {
     return "Email ini sudah terdaftar. Silakan masuk menggunakan email dan password.";
+  }
+
+  if (code === "provider_disabled" || normalized.includes("provider is not enabled")) {
+    return "Login Google belum diaktifkan pada Supabase project MyHub.";
+  }
+
+  if (code === "access_denied" || normalized.includes("access_denied")) {
+    return "Login Google dibatalkan. Kamu bisa mencoba lagi kapan saja.";
   }
 
   if (normalized.includes("rate limit")) {
@@ -59,6 +74,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [action, setAction] = useState<AuthAction>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
+  const passwordRecoveryRef = useRef(false);
+
+  function setPasswordRecoveryState(value: boolean) {
+    passwordRecoveryRef.current = value;
+    setPasswordRecovery(value);
+  }
 
   useEffect(() => {
     let disposed = false;
@@ -68,11 +90,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
     // Register auth state listener before restoring the persisted session.
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (disposed) return;
 
       authEventReceived = true;
       setUser(session?.user ?? null);
+      if (event === "PASSWORD_RECOVERY") {
+        setPasswordRecoveryState(true);
+      } else if (event === "SIGNED_IN" && !passwordRecoveryRef.current) {
+        setPasswordRecoveryState(false);
+      }
       setInitializing(false);
     });
 
@@ -82,7 +109,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       try {
         const unlisten = await listenForAuthCallback((error) => {
           if (disposed) return;
-          console.error("Email confirmation callback failed:", error);
+          console.error("Authentication callback failed:", error);
           setAuthError(getErrorMessage(error));
         });
 
@@ -196,6 +223,59 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }
 
+  async function handleGoogleSignIn(): Promise<void> {
+    setAuthError(null);
+    setAuthNotice(null);
+    setAction("google");
+
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      setAuthError(getErrorMessage(error));
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function handlePasswordReset(email: string): Promise<void> {
+    setAuthError(null);
+    setAuthNotice(null);
+    setAction("reset");
+
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        email.trim().toLowerCase(),
+        { redirectTo: getAuthCallbackUrl() },
+      );
+      if (error) throw error;
+      setAuthNotice("Jika email terdaftar, tautan untuk mengatur ulang password akan dikirim ke inbox kamu.");
+    } catch (error) {
+      setAuthError(getErrorMessage(error));
+      throw error;
+    } finally {
+      setAction(null);
+    }
+  }
+
+  async function handleUpdatePassword(password: string): Promise<void> {
+    setAuthError(null);
+    setAuthNotice(null);
+    setAction("update-password");
+
+    try {
+      const { data, error } = await supabase.auth.updateUser({ password });
+      if (error) throw error;
+      if (!data.user) throw new Error("Supabase tidak mengembalikan data pengguna.");
+      setPasswordRecoveryState(false);
+      setUser(data.user);
+    } catch (error) {
+      setAuthError(getErrorMessage(error));
+      throw error;
+    } finally {
+      setAction(null);
+    }
+  }
+
   async function signOut(): Promise<void> {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
@@ -218,6 +298,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <LoginPage
         onSignIn={handleSignIn}
         onSignUp={handleSignUp}
+        onGoogleSignIn={handleGoogleSignIn}
+        onPasswordReset={handlePasswordReset}
+        onUpdatePassword={handleUpdatePassword}
+        passwordRecovery={passwordRecovery}
         loading={action !== null}
         loadingAction={action}
         error={authError}

@@ -6,17 +6,22 @@ import {
   EyeOff,
   LockKeyhole,
   Mail,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   UserRound,
 } from "lucide-react";
 import "./LoginPage.css";
 
-type AuthAction = "signin" | "signup" | null;
+type AuthAction = "signin" | "signup" | "google" | "reset" | "update-password" | null;
 
 interface LoginPageProps {
   onSignIn: (email: string, password: string) => Promise<void>;
   onSignUp: (fullName: string, email: string, password: string) => Promise<void>;
+  onGoogleSignIn: () => Promise<void>;
+  onPasswordReset: (email: string) => Promise<void>;
+  onUpdatePassword: (password: string) => Promise<void>;
+  passwordRecovery: boolean;
   loading: boolean;
   loadingAction: AuthAction;
   error: string | null;
@@ -27,6 +32,10 @@ interface LoginPageProps {
 export default function LoginPage({
   onSignIn,
   onSignUp,
+  onGoogleSignIn,
+  onPasswordReset,
+  onUpdatePassword,
+  passwordRecovery,
   loading,
   loadingAction,
   error,
@@ -40,9 +49,35 @@ export default function LoginPage({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
 
   const isSignUp = mode === "signup";
+
+  async function handleForgotPassword() {
+    setLocalError(null);
+    onClearFeedback();
+    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setLocalError("Masukkan alamat email yang valid terlebih dahulu.");
+      return;
+    }
+    try {
+      await onPasswordReset(email);
+    } catch {
+      // The authentication error is displayed by AuthGate.
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setLocalError(null);
+    onClearFeedback();
+    try {
+      await onGoogleSignIn();
+    } catch {
+      // The authentication error is displayed by AuthGate.
+    }
+  }
 
   function changeMode(nextMode: AuthAction) {
     if (!nextMode || loading) return;
@@ -57,6 +92,23 @@ export default function LoginPage({
     onClearFeedback();
 
     const normalizedEmail = email.trim().toLowerCase();
+
+    if (passwordRecovery) {
+      if (newPassword.length < 8) {
+        setLocalError("Gunakan password minimal 8 karakter.");
+        return;
+      }
+      if (newPassword !== confirmNewPassword) {
+        setLocalError("Konfirmasi password tidak sama.");
+        return;
+      }
+      try {
+        await onUpdatePassword(newPassword);
+      } catch {
+        // The authentication error is displayed by AuthGate.
+      }
+      return;
+    }
 
     if (isSignUp) {
       if (fullName.trim().length < 2) {
@@ -115,15 +167,17 @@ export default function LoginPage({
           </div>
 
           <h2 id="auth-heading">
-            {isSignUp ? "Create your account." : "Welcome back."}
+            {passwordRecovery ? "Set a new password." : isSignUp ? "Create your account." : "Welcome back."}
           </h2>
           <p className="auth-description">
-            {isSignUp
+            {passwordRecovery
+              ? "Choose a new password for your MyHub account."
+              : isSignUp
               ? "Create a MyHub account to organize your activities, schedules, notes, and personal finances."
               : "Sign in to continue managing your personal workspace."}
           </p>
 
-          <div className="auth-mode-switch" role="tablist" aria-label="Authentication mode">
+          {!passwordRecovery && <div className="auth-mode-switch" role="tablist" aria-label="Authentication mode">
             <button
               type="button"
               role="tab"
@@ -144,10 +198,27 @@ export default function LoginPage({
             >
               Create account
             </button>
-          </div>
+          </div>}
 
           <form className="auth-form" onSubmit={(event) => void handleSubmit(event)}>
-            {isSignUp && (
+            {passwordRecovery ? (
+              <>
+                <label className="auth-field">
+                  <span>New password</span>
+                  <div className="auth-input-wrap">
+                    <LockKeyhole size={17} aria-hidden="true" />
+                    <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="At least 8 characters" autoComplete="new-password" minLength={8} maxLength={72} required disabled={loading} />
+                  </div>
+                </label>
+                <label className="auth-field">
+                  <span>Confirm new password</span>
+                  <div className="auth-input-wrap">
+                    <LockKeyhole size={17} aria-hidden="true" />
+                    <input type="password" value={confirmNewPassword} onChange={(event) => setConfirmNewPassword(event.target.value)} placeholder="Repeat your new password" autoComplete="new-password" minLength={8} maxLength={72} required disabled={loading} />
+                  </div>
+                </label>
+              </>
+            ) : isSignUp && (
               <label className="auth-field">
                 <span>Full name</span>
                 <div className="auth-input-wrap">
@@ -167,7 +238,7 @@ export default function LoginPage({
               </label>
             )}
 
-            <label className="auth-field">
+            {!passwordRecovery && <label className="auth-field">
               <span>Email address</span>
               <div className="auth-input-wrap">
                 <Mail size={17} aria-hidden="true" />
@@ -184,9 +255,9 @@ export default function LoginPage({
                   disabled={loading}
                 />
               </div>
-            </label>
+            </label>}
 
-            <label className="auth-field">
+            {!passwordRecovery && <label className="auth-field">
               <span>Password</span>
               <div className="auth-input-wrap">
                 <LockKeyhole size={17} aria-hidden="true" />
@@ -211,9 +282,18 @@ export default function LoginPage({
                   {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
                 </button>
               </div>
-            </label>
+            </label>}
 
-            {isSignUp && (
+            {!passwordRecovery && !isSignUp && (
+              <div className="auth-forgot-row">
+                <button type="button" onClick={() => void handleForgotPassword()} disabled={loading}>
+                  <RotateCcw size={13} />
+                  Forgot password?
+                </button>
+              </div>
+            )}
+
+            {!passwordRecovery && isSignUp && (
               <label className="auth-field">
                 <span>Confirm password</span>
                 <div className="auth-input-wrap">
@@ -264,10 +344,20 @@ export default function LoginPage({
               <span>
                 {loading
                   ? loadingAction === "signup" ? "Creating account..." : "Signing in..."
-                  : isSignUp ? "Create account" : "Sign in"}
+                  : passwordRecovery ? "Update password" : isSignUp ? "Create account" : "Sign in"}
               </span>
             </button>
           </form>
+
+          {!passwordRecovery && (
+            <div className="auth-oauth">
+              <div className="auth-divider"><span>OR CONTINUE WITH</span></div>
+              <button className="auth-google-button" type="button" onClick={() => void handleGoogleSignIn()} disabled={loading}>
+                {loading && loadingAction === "google" ? <span className="auth-button-spinner" /> : <span className="auth-google-mark" aria-hidden="true">G</span>}
+                <span>{loading && loadingAction === "google" ? "Opening Google..." : "Continue with Google"}</span>
+              </button>
+            </div>
+          )}
 
           <div className="auth-security">
             <ShieldCheck size={16} />
