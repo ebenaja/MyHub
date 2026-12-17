@@ -1,12 +1,17 @@
 .auth-page {
   min-height: 100vh;
+  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 32px;
   position: relative;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
   background: #f4f6fb;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #202638;
@@ -41,6 +46,7 @@
   width: 100%;
   max-width: 490px;
   margin: auto;
+  flex: 0 0 auto;
   padding: 38px 42px 28px;
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid #e9ebf2;
@@ -366,5 +372,55 @@
   .auth-footer {
     flex-direction: column;
     align-items: center;
+  }
+}
+
+@media (max-height: 900px) {
+  .auth-page {
+    align-items: flex-start;
+    padding-top: 20px;
+    padding-bottom: 20px;
+  }
+
+  .auth-card {
+    padding: 24px 34px 20px;
+  }
+
+  .auth-content {
+    padding: 20px 0 18px;
+  }
+
+  .auth-content h2 {
+    margin-top: 11px;
+    margin-bottom: 8px;
+  }
+
+  .auth-mode-switch {
+    margin-top: 17px;
+  }
+
+  .auth-form {
+    gap: 10px;
+    margin-top: 16px;
+  }
+
+  .auth-field {
+    gap: 5px;
+  }
+
+  .auth-input-wrap {
+    min-height: 44px;
+  }
+
+  .auth-input-wrap input {
+    height: 40px;
+  }
+
+  .auth-security {
+    margin-top: 14px;
+  }
+
+  .auth-footer {
+    padding-top: 12px;
   }
 }

@@ -1,12 +1,17 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
+import { isTauri } from "@tauri-apps/api/core";
 
 import { supabase } from "../../services/supabaseClient";
 import { listenForAuthCallback } from "../../services/authService";
 import LoginPage from "./LoginPage";
 
-const AUTH_CALLBACK_URL = "myhub://auth/callback";
+const DESKTOP_AUTH_CALLBACK_URL = "myhub://auth/callback";
+
+function getAuthCallbackUrl(): string {
+  return isTauri() ? DESKTOP_AUTH_CALLBACK_URL : window.location.origin;
+}
 
 type AuthAction = "signin" | "signup" | null;
 
@@ -168,7 +173,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
             full_name: fullName.trim(),
             name: fullName.trim(),
           },
-          emailRedirectTo: AUTH_CALLBACK_URL,
+          emailRedirectTo: getAuthCallbackUrl(),
         },
       });
 

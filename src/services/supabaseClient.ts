@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { isTauri } from "@tauri-apps/api/core";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -15,7 +16,9 @@ export const supabase = createClient(
       flowType: "pkce",
       autoRefreshToken: true,
       persistSession: true,
-      detectSessionInUrl: false,
+      // Web deployments receive the PKCE code in the browser URL after email
+      // confirmation. Desktop handles its custom-scheme callback explicitly.
+      detectSessionInUrl: !isTauri(),
     },
   }
 );
