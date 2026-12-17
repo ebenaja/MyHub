@@ -15,7 +15,6 @@ import {
   Plus,
   ChevronRight,
   ChevronLeft,
-  MoreHorizontal,
   Sun,
   Moon,
   GraduationCap,
@@ -27,6 +26,8 @@ import {
   Trash2,
   Command,
   Sparkles,
+  LogOut,
+  RefreshCw,
 } from "lucide-react";
 import "./App.css";
 import "./MyDaily.css";
@@ -58,6 +59,17 @@ import {
 
 import "./VisualRefresh.css";
 import "./LayoutFix.css";
+import { useAuth } from "./components/auth/AuthGate";
+import { syncMyDaily } from "./services/syncService";
+import {
+  areScheduleNotificationsEnabled,
+  disableScheduleNotifications,
+  enableScheduleNotifications,
+  getUpcomingScheduleReminders,
+  sendTestNotification,
+  startScheduleReminderMonitor,
+  type ScheduleReminder,
+} from "./services/notificationService";
 
 type Task = {
   id: number;
@@ -83,6 +95,28 @@ function formatCompactCurrency(value: number, currency: AppSettings["currency"])
     maximumFractionDigits: 1,
   }).format(Math.abs(value));
   return value < 0 ? `-${compact}` : compact;
+}
+
+function formatReminderDateTime(date: Date, language: Language): string {
+  return date.toLocaleString(language === "id" ? "id-ID" : "en-US", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function getReminderKindLabel(kind: ScheduleReminder["kind"], language: Language): string {
+  if (language === "id") {
+    if (kind === "event") return "Kalender";
+    if (kind === "deadline") return "Tenggat";
+    return "MyDaily";
+  }
+
+  if (kind === "event") return "Calendar";
+  if (kind === "deadline") return "Deadline";
+  return "MyDaily";
 }
 
 const navigation = [
@@ -136,14 +170,42 @@ const schedule = [
 ];
 
 function App() {
+  const { user, signOut } = useAuth();
+
   const [activePage, setActivePage] = useState("Dashboard");
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [isSyncingMyDaily, setIsSyncingMyDaily] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState("");
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [notificationBusy, setNotificationBusy] = useState(false);
+  const [notificationFeedback, setNotificationFeedback] = useState("");
+  const [upcomingReminders, setUpcomingReminders] = useState<ScheduleReminder[]>([]);
   const [search, setSearch] = useState("");
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const language: Language = appSettings.language;
   const tx = (value: string) => translate(language, value);
   const isDark = appSettings.theme === "dark";
-  const displayName = appSettings.display_name.trim() || DEFAULT_APP_SETTINGS.display_name;
+
+  const googleName =
+    typeof user.user_metadata?.full_name === "string"
+      ? user.user_metadata.full_name
+      : typeof user.user_metadata?.name === "string"
+        ? user.user_metadata.name
+        : "";
+
+  const displayName =
+    googleName.trim() ||
+    appSettings.display_name.trim() ||
+    DEFAULT_APP_SETTINGS.display_name;
+
+  const avatarUrl =
+    typeof user.user_metadata?.avatar_url === "string"
+      ? user.user_metadata.avatar_url
+      : typeof user.user_metadata?.picture === "string"
+        ? user.user_metadata.picture
+        : null;
+
   const firstName = displayName.split(/\s+/)[0] || "there";
   const [showAddTask, setShowAddTask] = useState(false);
   const [newTask, setNewTask] = useState("");
@@ -177,6 +239,107 @@ function App() {
   useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
+
+  async function refreshNotificationData() {
+    const [enabled, reminders] = await Promise.all([
+      areScheduleNotificationsEnabled(),
+      getUpcomingScheduleReminders(7),
+    ]);
+    setNotificationsEnabled(enabled);
+    setUpcomingReminders(reminders);
+  }
+
+  useEffect(() => {
+    let mounted = true;
+    const stopMonitor = startScheduleReminderMonitor((error) => {
+      console.error("Notification monitor error:", error);
+    });
+
+    const refresh = async () => {
+      try {
+        const [enabled, reminders] = await Promise.all([
+          areScheduleNotificationsEnabled(),
+          getUpcomingScheduleReminders(7),
+        ]);
+        if (mounted) {
+          setNotificationsEnabled(enabled);
+          setUpcomingReminders(reminders);
+        }
+      } catch (error) {
+        console.error("Gagal memuat pengaturan notifikasi:", error);
+      }
+    };
+
+    void refresh();
+    const refreshTimer = window.setInterval(() => void refresh(), 60_000);
+
+    return () => {
+      mounted = false;
+      window.clearInterval(refreshTimer);
+      stopMonitor();
+    };
+  }, []);
+
+  async function handleEnableNotifications() {
+    setNotificationBusy(true);
+    setNotificationFeedback("");
+    try {
+      await enableScheduleNotifications();
+      await refreshNotificationData();
+      setNotificationFeedback(
+        language === "id"
+          ? "Pengingat aktif. MyHub akan memeriksa jadwal selama aplikasi berjalan."
+          : "Reminders are enabled. MyHub will check schedules while the app is running.",
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setNotificationFeedback(message);
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
+
+  async function handleDisableNotifications() {
+    setNotificationBusy(true);
+    setNotificationFeedback("");
+    try {
+      await disableScheduleNotifications();
+      await refreshNotificationData();
+      setNotificationFeedback(language === "id" ? "Pengingat berhasil dinonaktifkan." : "Reminders have been disabled.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setNotificationFeedback(message);
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
+
+  async function handleTestNotification() {
+    setNotificationBusy(true);
+    setNotificationFeedback("");
+    try {
+      await sendTestNotification();
+      setNotificationFeedback(language === "id" ? "Notifikasi uji berhasil dikirim ke Windows." : "Test notification sent to Windows.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setNotificationFeedback(message);
+    } finally {
+      setNotificationBusy(false);
+    }
+  }
+
+  async function toggleNotificationPanel() {
+    const shouldOpen = !notificationOpen;
+    setNotificationOpen(shouldOpen);
+    if (shouldOpen) {
+      setNotificationFeedback("");
+      try {
+        await refreshNotificationData();
+      } catch (error) {
+        console.error("Gagal memperbarui daftar pengingat:", error);
+      }
+    }
+  }
 
   // Keep every newly opened module at the top of the content viewport.
   useEffect(() => {
@@ -224,6 +387,32 @@ function App() {
       priority: task.priority,
     }));
     setTasks(formattedTasks);
+  }
+
+  async function handleMyDailySync() {
+    if (isSyncingMyDaily) return;
+
+    setIsSyncingMyDaily(true);
+    setSyncFeedback("");
+
+    try {
+      const result = await syncMyDaily();
+      await refreshTasks();
+      setSyncFeedback(
+        language === "id"
+          ? `Sinkronisasi selesai · ${result.uploaded} dikirim · ${result.downloaded} diterima · ${result.pending} tertunda`
+          : `Sync complete · ${result.uploaded} uploaded · ${result.downloaded} downloaded · ${result.pending} pending`,
+      );
+      console.info("MyHub MyDaily sync result:", result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("MyDaily sync failed:", error);
+      setSyncFeedback(
+        language === "id" ? `Sinkronisasi gagal: ${message}` : `Sync failed: ${message}`,
+      );
+    } finally {
+      setIsSyncingMyDaily(false);
+    }
   }
 
   useEffect(() => {
@@ -541,12 +730,45 @@ function App() {
         </div>
 
         <div className="sidebar-profile">
-          <div className="avatar">{displayName.charAt(0).toUpperCase()}</div>
-          <div className="profile-info">
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt={`${displayName} profile`}
+              className="avatar"
+              referrerPolicy="no-referrer"
+              style={{
+                width: 38,
+                height: 38,
+                minWidth: 38,
+                borderRadius: "50%",
+                objectFit: "cover",
+              }}
+            />
+          ) : (
+            <div className="avatar">{displayName.charAt(0).toUpperCase()}</div>
+          )}
+          <div className="profile-info" title={user.email ?? displayName}>
             <strong>{displayName}</strong>
-            <span>{tx("Ruang Kerja Pribadi")}</span>
+            <span>{user.email ?? tx("Ruang Kerja Pribadi")}</span>
           </div>
-          <MoreHorizontal size={19} />
+          <button
+            type="button"
+            className="icon-button"
+            onClick={() => {
+              void signOut().catch((error) => {
+                console.error("Gagal logout:", error);
+                window.alert(
+                  language === "id"
+                    ? "Gagal keluar dari akun. Silakan coba kembali."
+                    : "Could not sign out. Please try again.",
+                );
+              });
+            }}
+            title={language === "id" ? "Keluar akun" : "Sign out"}
+            aria-label={language === "id" ? "Keluar akun" : "Sign out"}
+          >
+            <LogOut size={17} />
+          </button>
         </div>
 
         <nav className="navigation">
@@ -625,16 +847,134 @@ function App() {
             </div>
 
             <button
-              className="icon-button notification-button"
-              aria-label={language === "id" ? "Notifikasi" : "Notifications"}
-              title={language === "id" ? "Notifikasi" : "Notifications"}
+              type="button"
+              className="icon-button"
+              onClick={() => void handleMyDailySync()}
+              disabled={isSyncingMyDaily}
+              aria-label={language === "id" ? "Sinkronkan MyDaily" : "Sync MyDaily"}
+              title={language === "id" ? "Sinkronkan MyDaily ke cloud" : "Sync MyDaily to cloud"}
+            >
+              <RefreshCw
+                size={18}
+                style={{ opacity: isSyncingMyDaily ? 0.55 : 1 }}
+              />
+            </button>
+
+            <button
+              type="button"
+              className={`icon-button notification-button ${notificationOpen ? "is-open" : ""}`}
+              onClick={() => void toggleNotificationPanel()}
+              aria-label={language === "id" ? "Buka notifikasi dan pengingat" : "Open notifications and reminders"}
+              aria-expanded={notificationOpen}
+              aria-haspopup="dialog"
+              title={language === "id" ? "Notifikasi dan pengingat" : "Notifications and reminders"}
             >
               <Bell size={19} />
               <span />
             </button>
 
-            <div className="topbar-avatar">{displayName.charAt(0).toUpperCase()}</div>
+            {avatarUrl ? (
+              <img
+                className="topbar-avatar"
+                src={avatarUrl}
+                alt={`${displayName} profile`}
+                referrerPolicy="no-referrer"
+                style={{ objectFit: "cover", borderRadius: "50%" }}
+              />
+            ) : (
+              <div className="topbar-avatar">
+                {displayName.charAt(0).toUpperCase()}
+              </div>
+            )}
           </div>
+          {notificationOpen && (
+            <section className="notification-popover" role="dialog" aria-label={language === "id" ? "Pengaturan notifikasi" : "Notification settings"}>
+              <div className="notification-popover-header">
+                <div>
+                  <span className="notification-eyebrow">MYHUB REMINDERS</span>
+                  <h3>{language === "id" ? "Notifikasi & Pengingat" : "Notifications & Reminders"}</h3>
+                  <p>{language === "id" ? "Pengingat agenda, tenggat, dan aktivitas." : "Reminders for events, deadlines, and tasks."}</p>
+                </div>
+                <button type="button" className="notification-close" onClick={() => setNotificationOpen(false)} aria-label={language === "id" ? "Tutup" : "Close"}>
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className={`notification-status ${notificationsEnabled ? "enabled" : "disabled"}`}>
+                <span className="notification-status-indicator" />
+                <div>
+                  <strong>{notificationsEnabled ? (language === "id" ? "Pengingat aktif" : "Reminders enabled") : (language === "id" ? "Pengingat nonaktif" : "Reminders disabled")}</strong>
+                  <small>{notificationsEnabled ? (language === "id" ? "Pemeriksaan jadwal berjalan saat MyHub terbuka." : "Schedule checks run while MyHub is open.") : (language === "id" ? "Aktifkan untuk menerima Windows notifications." : "Enable to receive Windows notifications.")}</small>
+                </div>
+              </div>
+
+              {notificationFeedback && <p className="notification-feedback" role="status">{notificationFeedback}</p>}
+
+              <div className="notification-list-heading">
+                <strong>{language === "id" ? "Pengingat 7 hari ke depan" : "Next 7 days"}</strong>
+                <span>{upcomingReminders.length}</span>
+              </div>
+
+              <div className="notification-reminder-list">
+                {upcomingReminders.length > 0 ? upcomingReminders.slice(0, 6).map((reminder) => (
+                  <article className="notification-reminder-item" key={reminder.id}>
+                    <span className={`notification-reminder-dot ${reminder.kind}`} />
+                    <div className="notification-reminder-copy">
+                      <strong>{reminder.title}</strong>
+                      <p>{reminder.body}</p>
+                      <small>{getReminderKindLabel(reminder.kind, language)} · {formatReminderDateTime(reminder.triggerAt, language)}</small>
+                    </div>
+                  </article>
+                )) : (
+                  <div className="notification-empty">
+                    {language === "id" ? "Belum ada pengingat terjadwal dalam 7 hari ke depan." : "No reminders scheduled in the next 7 days."}
+                  </div>
+                )}
+              </div>
+
+              <div className="notification-actions">
+                {notificationsEnabled ? (
+                  <button type="button" className="notification-action secondary" onClick={() => void handleDisableNotifications()} disabled={notificationBusy}>
+                    {language === "id" ? "Nonaktifkan" : "Disable"}
+                  </button>
+                ) : (
+                  <button type="button" className="notification-action primary" onClick={() => void handleEnableNotifications()} disabled={notificationBusy}>
+                    {notificationBusy ? (language === "id" ? "Memproses..." : "Working...") : (language === "id" ? "Aktifkan pengingat" : "Enable reminders")}
+                  </button>
+                )}
+                <button type="button" className="notification-action secondary" onClick={() => void handleTestNotification()} disabled={notificationBusy}>
+                  {language === "id" ? "Kirim tes" : "Send test"}
+                </button>
+              </div>
+
+              <p className="notification-disclaimer">
+                {language === "id" ? "Catatan: pengingat otomatis dikirim saat aplikasi MyHub sedang berjalan. Aplikasi yang ditutup sepenuhnya tidak dapat memicu pengingat." : "Note: automatic reminders are sent while MyHub is running. Fully closed apps cannot trigger reminders."}
+              </p>
+            </section>
+          )}
+          {syncFeedback && (
+            <span
+              role="status"
+              aria-live="polite"
+              title={syncFeedback}
+              style={{
+                position: "absolute",
+                right: 24,
+                top: "calc(100% + 6px)",
+                zIndex: 20,
+                maxWidth: 420,
+                padding: "8px 12px",
+                borderRadius: 10,
+                background: isDark ? "#1c2941" : "#ffffff",
+                border: "1px solid var(--border, #e6eaf2)",
+                boxShadow: "0 8px 24px rgba(20, 30, 55, 0.10)",
+                color: "var(--text-primary, #30394d)",
+                fontSize: 11,
+              }}
+            >
+              {syncFeedback}
+            </span>
+          )}
         </header>
 
         {activePage === "Dashboard" ? (
@@ -1258,3 +1598,4 @@ function App() {
 }
 
 export default App;
+

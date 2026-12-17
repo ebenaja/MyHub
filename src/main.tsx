@@ -1,12 +1,60 @@
 
 import React from "react";
 import ReactDOM from "react-dom/client";
+
 import App from "./App";
-import { initializeDatabase } from "./services/database";
+import { AuthGate } from "./components/auth/AuthGate";
+import {
+  initializeDatabase,
+  getDatabase,
+} from "./services/database";
 
 async function bootstrap() {
   try {
     await initializeDatabase();
+    // Verify local SQLite Cloud Sync tables
+const db = await getDatabase();
+
+const syncTables = await db.select<Array<{ name: string }>>(
+  `
+    SELECT name
+    FROM sqlite_master
+    WHERE type = 'table'
+    AND name IN (
+      'sync_state',
+      'sync_records',
+      'sync_queue'
+    )
+    ORDER BY name;
+  `
+);
+
+console.log("MyHub Local Sync Tables:", syncTables);
+
+// Verify pending synchronization records
+const syncQueue = await db.select<
+  Array<{
+    id: number;
+    table_name: string;
+    local_id: number;
+    operation: string;
+    created_at: string;
+  }>
+>(
+  `
+    SELECT
+      id,
+      table_name,
+      local_id,
+      operation,
+      created_at
+    FROM sync_queue
+    ORDER BY id DESC
+    LIMIT 20;
+  `
+);
+
+console.log("MyHub Local Sync Queue:", syncQueue);
 
     console.log("MyHub Database Ready");
 
@@ -14,7 +62,9 @@ async function bootstrap() {
       document.getElementById("root") as HTMLElement
     ).render(
       <React.StrictMode>
-        <App />
+        <AuthGate>
+          <App />
+        </AuthGate>
       </React.StrictMode>
     );
   } catch (error) {

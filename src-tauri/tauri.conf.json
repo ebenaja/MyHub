@@ -1,7 +1,6 @@
-
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "myhub",
+  "productName": "MyHub",
   "version": "0.1.0",
   "identifier": "com.eben.myhub",
   "build": {
@@ -26,20 +25,28 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   },
   "plugins": {
     "sql": {
-      "preload": [
-        "sqlite:myhub.db"
-      ]
+      "preload": ["sqlite:myhub.db"]
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": ["myhub"]
+      }
     }
   }
 }

@@ -1,15 +1,22 @@
 
+use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
 
 #[tauri::command]
 fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+    format!("Hello, {}! You've been greeted from Tauri!", name)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // =========================================================
+    // DATABASE MIGRATIONS
+    // =========================================================
+
     let migrations = vec![
+        // =====================================================
         // MIGRATION 1: MyDaily
+        // =====================================================
         Migration {
             version: 1,
             description: "create_initial_myhub_tables",
@@ -35,7 +42,9 @@ pub fn run() {
             kind: MigrationKind::Up,
         },
 
+        // =====================================================
         // MIGRATION 2: Deadlines
+        // =====================================================
         Migration {
             version: 2,
             description: "create_deadlines_table",
@@ -63,7 +72,9 @@ pub fn run() {
             kind: MigrationKind::Up,
         },
 
+        // =====================================================
         // MIGRATION 3: Calendar Events
+        // =====================================================
         Migration {
             version: 3,
             description: "create_calendar_events_table",
@@ -90,6 +101,9 @@ pub fn run() {
             kind: MigrationKind::Up,
         },
 
+        // =====================================================
+        // MIGRATION 4: SpendNote Transactions
+        // =====================================================
         Migration {
             version: 4,
             description: "create_spendnote_transactions_table",
@@ -118,7 +132,11 @@ pub fn run() {
             "#,
             kind: MigrationKind::Up,
         },
-                Migration {
+
+        // =====================================================
+        // MIGRATION 5: QuickVault Items
+        // =====================================================
+        Migration {
             version: 5,
             description: "create_quickvault_items_table",
             sql: r#"
@@ -143,7 +161,10 @@ pub fn run() {
             "#,
             kind: MigrationKind::Up,
         },
-        
+
+        // =====================================================
+        // MIGRATION 6: File Organizer
+        // =====================================================
         Migration {
             version: 6,
             description: "create_organized_files_table",
@@ -164,6 +185,10 @@ pub fn run() {
             "#,
             kind: MigrationKind::Up,
         },
+
+        // =====================================================
+        // MIGRATION 7: App Settings
+        // =====================================================
         Migration {
             version: 7,
             description: "create_app_settings_table",
@@ -176,16 +201,260 @@ pub fn run() {
             "#,
             kind: MigrationKind::Up,
         },
+
+        // =====================================================
+        // MIGRATION 8: CLOUD SYNC FOUNDATION
+        // =====================================================
+        Migration {
+            version: 8,
+            description: "create_cloud_sync_foundation",
+            sql: r#"
+                -- Sync state
+                CREATE TABLE IF NOT EXISTS sync_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    suppress_queue INTEGER NOT NULL DEFAULT 0
+                        CHECK (suppress_queue IN (0, 1)),
+                    last_sync_at TEXT,
+                    last_error TEXT
+                );
+
+                INSERT OR IGNORE INTO sync_state (
+                    id,
+                    suppress_queue
+                ) VALUES (1, 0);
+
+                -- Local ID to Cloud UUID mapping
+                CREATE TABLE IF NOT EXISTS sync_records (
+                    table_name TEXT NOT NULL,
+                    local_id INTEGER NOT NULL,
+                    cloud_id TEXT NOT NULL,
+                    synced_at TEXT,
+                    PRIMARY KEY (table_name, local_id),
+                    UNIQUE (table_name, cloud_id)
+                );
+
+                -- Pending synchronization queue
+                CREATE TABLE IF NOT EXISTS sync_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    table_name TEXT NOT NULL,
+                    local_id INTEGER NOT NULL,
+                    operation TEXT NOT NULL
+                        CHECK (operation IN ('upsert', 'delete')),
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_sync_queue_pending
+                ON sync_queue(table_name, id);
+
+                CREATE INDEX IF NOT EXISTS idx_sync_records_cloud
+                ON sync_records(table_name, cloud_id);
+
+                -- Task INSERT trigger
+                CREATE TRIGGER IF NOT EXISTS trg_tasks_sync_insert
+                AFTER INSERT ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name,
+                        local_id,
+                        operation
+                    ) VALUES (
+                        'tasks',
+                        NEW.id,
+                        'upsert'
+                    );
+                END;
+
+                -- Task UPDATE trigger
+                CREATE TRIGGER IF NOT EXISTS trg_tasks_sync_update
+                AFTER UPDATE ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name,
+                        local_id,
+                        operation
+                    ) VALUES (
+                        'tasks',
+                        NEW.id,
+                        'upsert'
+                    );
+                END;
+
+                -- Task DELETE trigger
+                CREATE TRIGGER IF NOT EXISTS trg_tasks_sync_delete
+                AFTER DELETE ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name,
+                        local_id,
+                        operation
+                    ) VALUES (
+                        'tasks',
+                        OLD.id,
+                        'delete'
+                    );
+                END;
+
+                -- Queue existing local tasks for initial cloud upload.
+                INSERT INTO sync_queue (
+                    table_name,
+                    local_id,
+                    operation
+                )
+                SELECT
+                    'tasks',
+                    id,
+                    'upsert'
+                FROM tasks
+                WHERE NOT EXISTS (
+                    SELECT 1
+                    FROM sync_records
+                    WHERE table_name = 'tasks'
+                    AND local_id = tasks.id
+                );
+            "#,
+            kind: MigrationKind::Up,
+        },
+
+        // =====================================================
+        // MIGRATION 9: SYNC ACCOUNT OWNERSHIP
+        // Keep Migration 1-8 unchanged.
+        // =====================================================
+        Migration {
+            version: 9,
+            description: "add_sync_account_ownership",
+            sql: r#"
+                ALTER TABLE sync_state ADD COLUMN active_user_id TEXT;
+                ALTER TABLE sync_state ADD COLUMN bound_user_id TEXT;
+                ALTER TABLE sync_records ADD COLUMN user_id TEXT;
+                ALTER TABLE sync_queue ADD COLUMN user_id TEXT;
+
+                CREATE INDEX IF NOT EXISTS idx_sync_queue_user_pending
+                ON sync_queue(user_id, table_name, id);
+
+                CREATE INDEX IF NOT EXISTS idx_sync_records_user_cloud
+                ON sync_records(user_id, table_name, cloud_id);
+
+                DROP TRIGGER IF EXISTS trg_tasks_sync_insert;
+                DROP TRIGGER IF EXISTS trg_tasks_sync_update;
+                DROP TRIGGER IF EXISTS trg_tasks_sync_delete;
+
+                CREATE TRIGGER trg_tasks_sync_insert
+                AFTER INSERT ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name, local_id, operation, user_id
+                    )
+                    SELECT 'tasks', NEW.id, 'upsert', active_user_id
+                    FROM sync_state
+                    WHERE id = 1;
+                END;
+
+                CREATE TRIGGER trg_tasks_sync_update
+                AFTER UPDATE ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name, local_id, operation, user_id
+                    )
+                    SELECT 'tasks', NEW.id, 'upsert', active_user_id
+                    FROM sync_state
+                    WHERE id = 1;
+                END;
+
+                CREATE TRIGGER trg_tasks_sync_delete
+                AFTER DELETE ON tasks
+                WHEN COALESCE(
+                    (SELECT suppress_queue FROM sync_state WHERE id = 1),
+                    0
+                ) = 0
+                BEGIN
+                    INSERT INTO sync_queue (
+                        table_name, local_id, operation, user_id
+                    )
+                    SELECT 'tasks', OLD.id, 'delete', active_user_id
+                    FROM sync_state
+                    WHERE id = 1;
+                END;
+            "#,
+            kind: MigrationKind::Up,
+        },
     ];
 
-    tauri::Builder::default()
+    // =========================================================
+    // TAURI BUILDER
+    // =========================================================
+
+    let mut builder = tauri::Builder::default();
+
+    // =========================================================
+    // SINGLE INSTANCE PLUGIN
+    // Must be registered before other plugins.
+    // =========================================================
+
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(
+            tauri_plugin_single_instance::init(
+                |app, _argv, _cwd| {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.set_focus();
+                    }
+                },
+            ),
+        );
+    }
+
+    // =========================================================
+    // PLUGIN REGISTRATION
+    // =========================================================
+
+    builder
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:myhub.db", migrations)
                 .build(),
         )
+
+        // =====================================================
+        // APPLICATION SETUP
+        // =====================================================
+
+        .setup(|app| {
+            // Register custom URI scheme in development.
+            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+
+                app.deep_link().register_all()?;
+            }
+
+            Ok(())
+        })
+
         .invoke_handler(tauri::generate_handler![greet])
+
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .expect("error while running MyHub application");
 }
